@@ -80,10 +80,13 @@ void *cb_ud_new(cb_on_match_fn on_match, void *match_ud)
 
 static void on_connect(maui_conn_t *c)
 {
-    char req[512];
+    char req[1024];
     int n = snprintf(req, sizeof req,
                      "GET %s HTTP/1.1\r\n"
                      "Host: " MAUI_IP_FMT "\r\n"
+                     "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                     "AppleWebKit/537.36 (KHTML, like Gecko) "
+                     "Chrome/160.0.0.0 Safari/537.36\r\n"
                      "Connection: close\r\n"
                      "\r\n",
                      g_path,
@@ -91,7 +94,8 @@ static void on_connect(maui_conn_t *c)
 
     printf(MAUI_IP_FMT ":%u connected\n", IP_FMT_ARGS(c));
 
-    if (n < 0 || maui_conn_send(c, req, (size_t)n) != 0)
+    if (n < 0 || (size_t)n >= sizeof req ||
+        maui_conn_send(c, req, (size_t)n) != 0)
     {
         maui_conn_close(c, UV_ECANCELED);
     }

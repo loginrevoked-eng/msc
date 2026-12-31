@@ -7,11 +7,17 @@
 #include "pool.h"
 #include "producer.h"
 
+static FILE *g_hits;
+
 static void on_match(maui_conn_t *c, void *ud)
 {
     (void)ud;
-    printf(MAUI_IP_FMT ":%u HIT (do your thing here)\n",
-           MAUI_IP_ARG(ntohl(c->peer.sin_addr.s_addr)), ntohs(c->peer.sin_port));
+    uint32_t ip = ntohl(c->peer.sin_addr.s_addr);
+    unsigned port = ntohs(c->peer.sin_port);
+
+    printf(MAUI_IP_FMT ":%u HIT\n", MAUI_IP_ARG(ip), port);
+    fprintf(g_hits, MAUI_IP_FMT ":%u\n", MAUI_IP_ARG(ip), port);
+    fflush(g_hits);
 }
 
 static void on_entry(maui_connmgr_t *m, peer_t peer, void *ud)
@@ -46,6 +52,13 @@ int main(int argc, char **argv)
     }
     LOG_INFO("pool compiled: %llu targets", (unsigned long long)pool.total_targets);
 
+    g_hits = fopen("hits.txt", "a");
+    if (!g_hits)
+    {
+        perror("hits.txt");
+        return 1;
+    }
+
     maui_connmgr_t m;
     uv_thread_t loop_thread, producer_thread;
     connmgr_cfg_t cfg = {
@@ -67,6 +80,7 @@ int main(int argc, char **argv)
     uv_thread_join(&producer_thread);
     LOG_INFO("producer drained, waiting for in-flight conns");
     connmgr_wait(&m, &loop_thread);
+    fclose(g_hits);
     maui_pool_clear(&pool);
     cb_shutdown();
     LOG_INFO("done");
