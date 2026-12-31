@@ -1,6 +1,7 @@
 #include "mgr.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static void forget(maui_conn_t *c)
 {
@@ -11,6 +12,7 @@ static void forget(maui_conn_t *c)
         {
             m->conns[i] = NULL;
             m->count--;
+            uv_async_send(&m->wake); // a slot opened, go drain the backlog
             return;
         }
     }
@@ -92,12 +94,51 @@ static void on_wake(uv_async_t *h)
     int stopping = m->stopping;
     uv_mutex_unlock(&m->lock);
 
-    for (size_t i = 0; i < n; i++)
+    // on_entry's contract: it calls connmgr_connect exactly once per peer,
+    // which takes a slot. So never hand it more peers than we have slots for.
+    size_t free_slots = m->max_conns - m->count;
+    size_t take = n < free_slots ? n : free_slots;
+
+    for (size_t i = 0; i < take; i++)
     {
         m->cfg.on_entry(m, q[i], m->cfg.entry_ud);
     }
+
+    if (take < n)
+    {
+        // couldn't place the rest: push them back to the FRONT of the queue
+        // so they're first in line once a slot frees up (forget() rewakes us)
+        size_t left = n - take;
+        uv_mutex_lock(&m->lock);
+        size_t newlen = left + m->qlen;
+        if (newlen > m->qcap)
+        {
+            size_t cap = m->qcap ? m->qcap : 8;
+            while (cap < newlen)
+            {
+                cap *= 2;
+            }
+            peer_t *p = realloc(m->queue, cap * sizeof *p);
+            if (p != NULL)
+            {
+                m->queue = p;
+                m->qcap = cap;
+            }
+        }
+        if (newlen <= m->qcap)
+        {
+            memmove(m->queue + left, m->queue, m->qlen * sizeof *m->queue);
+            memcpy(m->queue, q + take, left * sizeof *q);
+            m->qlen = newlen;
+        }
+        uv_mutex_unlock(&m->lock);
+    }
+
     free(q);
-    if (stopping && !uv_is_closing((uv_handle_t *)h))
+    // only shut the async handle once stopping AND the backlog is actually
+    // gone - closing it early would silently swallow any requeued leftovers,
+    // since forget() can't re-wake a handle that's already closing
+    if (stopping && take == n && !uv_is_closing((uv_handle_t *)h))
     {
         uv_close((uv_handle_t *)h, NULL);
     }
